@@ -1,129 +1,185 @@
-import os
 import re
-from pypdf import PdfReader
+import streamlit as st
+from google import genai
+from google.genai import types
+from tools.acciones_admin import preparar_llamado_atencion, consultar_resumen_modulos
+from tools.llamados_sena import cargar_reporte_sofia, generar_docx_llamado
+from tools.reglamento_sena import consultar_reglamento_aprendiz
 
-_CACHE_REGLAMENTO: dict[str, str] = {}
+st.set_page_config(page_title="Asistente Administrativo", page_icon="🤖", layout="wide")
+st.title("🤖 Asistente Administrativo")
+st.caption("Pídeme preparar borradores, consultar el Acuerdo 0009 de 2024 o generar llamados .docx desde Sofia Plus.")
 
 
-def _extraer_texto_pdf(ruta_pdf: str) -> str:
-    """Extrae y cachea el texto de un archivo PDF conservando el número de página."""
-    if ruta_pdf in _CACHE_REGLAMENTO:
-        return _CACHE_REGLAMENTO[ruta_pdf]
+def _limpiar_markdown(texto: str) -> str:
+    """Elimina marcas básicas de Markdown para dejar texto plano limpio."""
+    if not texto:
+        return ""
+    limpio = re.sub(r"^\s{0,3}#{1,6}\s*", "", texto, flags=re.MULTILINE)
+    limpio = limpio.replace("**", "").replace("__", "").replace("`", "")
+    limpio = re.sub(r"^\s*[-*•]\s+", "", limpio, flags=re.MULTILINE)
+    limpio = re.sub(r"\n{3,}", "\n\n", limpio).strip()
+    return limpio
 
-    reader = PdfReader(ruta_pdf)
-    partes = []
-    for idx, pagina in enumerate(reader.pages, start=1):
+
+def _extraer_hechos_para_docx(texto_respuesta: str) -> str:
+    """
+    Extrae el bloque marcado entre [HECHOS_DOCX] y [/HECHOS_DOCX] si existe;
+    si no, limpia el texto para evitar markdown.
+    """
+    if not texto_respuesta:
+        return ""
+    match = re.search(r"\[HECHOS_DOCX\]\s*(.*?)\s*\[/HECHOS_DOCX\]", texto_respuesta, flags=re.DOTALL)
+    bloque = match.group(1) if match else texto_respuesta
+    return _limpiar_markdown(bloque)
+
+
+if "GEMINI_API_KEY" not in st.secrets:
+    st.error("Falta configurar `GEMINI_API_KEY` en `.streamlit/secrets.toml` o en Streamlit Secrets.")
+    st.stop()
+
+with st.sidebar:
+    st.header("📄 Datos para Llamados SENA")
+    nombre_instructor = st.text_input("Nombre del Instructor", placeholder="Ej: William Hurtado")
+    area_formacion = st.text_input("Área de Formación", value="Área Metalmecánica")
+    tipo_llamado = st.selectbox(
+        "Tipo de Llamado",
+        ["Primer Llamado de Atención Académico", "Segundo Llamado de Atención Académico/Disciplinario"],
+    )
+    fecha_primer_llamado = ""
+    if "Segundo" in tipo_llamado:
+        fecha_primer_llamado = st.text_input("Fecha 1er Llamado", value="DD/MM/AAAA")
+
+    excel_sofia = st.file_uploader("Reporte Excel Sofia Plus (.xlsx / .xls)", type=["xlsx", "xls"])
+
+    reporte_data = None
+    aprendiz_elegido = None
+    if excel_sofia is not None:
         try:
-            texto_pag = pagina.extract_text() or ""
-        except Exception:
-            texto_pag = ""
-        if texto_pag.strip():
-            partes.append(f"=== Página {idx} ===\n{texto_pag}")
+            reporte_data = cargar_reporte_sofia(excel_sofia.getvalue())
+            st.success(f"Ficha {reporte_data['ficha']} cargada")
+            nombres = [a["nombre"] for a in reporte_data["aprendices"]]
+            if nombres:
+                aprendiz_elegido = st.selectbox("Aprendiz", nombres)
+        except Exception as e:
+            st.error(f"Error al leer el Excel: {e}")
 
-    texto_completo = "\n\n".join(partes)
-    _CACHE_REGLAMENTO[ruta_pdf] = texto_completo
-    return texto_completo
+contexto_sena = ""
+if reporte_data and aprendiz_elegido:
+    datos_ap = next((a for a in reporte_data["aprendices"] if a["nombre"] == aprendiz_elegido), {})
+    contexto_sena = (
+        f"\nContexto actual cargado: Instructor='{nombre_instructor or 'No indicado'}', "
+        f"Área='{area_formacion}', Tipo='{tipo_llamado}', "
+        f"Ficha='{reporte_data['ficha']}', Programa='{reporte_data['programa']}', "
+        f"Aprendiz='{aprendiz_elegido}' ({datos_ap.get('tipo_doc', 'C.C.')} {datos_ap.get('cedula', '')})."
+    )
 
+if "genai_client" not in st.session_state:
+    st.session_state.genai_client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
-def _cargar_texto_reglamento() -> tuple[str, str]:
-    """Busca y carga el texto del reglamento desde docs/ o la raíz. Devuelve (texto, error)."""
-    candidatos_pdf = [
-        os.path.join("docs", "acuerdo_sena_0009_2024.pdf"),
-        os.path.join("docs", "reglamento_aprendiz.pdf"),
-        "acuerdo_sena_0009_2024.pdf",
+if "chat_session" not in st.session_state:
+    config = types.GenerateContentConfig(
+        system_instruction=(
+            "Eres un asistente administrativo para un instructor SENA. "
+            "Ayuda a redactar borradores de llamados de atención, consultar el estado de módulos "
+            "administrativos y orientar situaciones usando el Reglamento del Aprendiz "
+            "(Acuerdo 0009 de 2024) mediante sus herramientas. "
+            "Responde en español, de forma clara y concisa, cita únicamente lo que aparezca en el "
+            "reglamento consultado y aclara que es una orientación de apoyo sujeta a criterio del "
+            "instructor y al trámite oficial correspondiente. "
+            "Cuando redactes los hechos para un llamado de atención, incluye al final un bloque "
+            "exacto delimitado por [HECHOS_DOCX] y [/HECHOS_DOCX] que contenga ÚNICAMENTE: "
+            "(1) la descripción objetiva de los hechos y (2) la ubicación exacta dentro del "
+            "Acuerdo 0009 de 2024 donde se puede consultar lo que se estaría comprometiendo "
+            "(capítulo, artículo, numeral o literal y página del PDF cuando aparezca en los "
+            "fragmentos recuperados), explicando brevemente por qué aplica. "
+            "Escribe este bloque en texto plano (sin **, sin ##, sin viñetas y sin saludos)."
+        ),
+        tools=[
+            preparar_llamado_atencion,
+            consultar_resumen_modulos,
+            consultar_reglamento_aprendiz,
+        ],
+    )
+    st.session_state.chat_session = st.session_state.genai_client.chats.create(
+        model="gemini-3.5-flash-lite",
+        config=config,
+    )
+
+if "mensajes" not in st.session_state:
+    st.session_state.mensajes = [
+        {
+            "role": "assistant",
+            "content": (
+                "Hola. Cuéntame qué situación ocurrió con un aprendiz para revisar el Acuerdo 0009 de 2024, "
+                "indicar en qué parte del reglamento consultar y preparar los hechos, o sube el Excel de "
+                "Sofia Plus en la barra lateral para generar el `.docx`."
+            ),
+        }
     ]
-    for ruta in candidatos_pdf:
-        if os.path.exists(ruta):
+
+for msg in st.session_state.mensajes:
+    with st.chat_message(msg["role"]):
+        st.markdown(msg["content"])
+
+if prompt := st.chat_input("Escribe una orden o consulta..."):
+    st.session_state.mensajes.append({"role": "user", "content": prompt})
+    with st.chat_message("user"):
+        st.markdown(prompt)
+
+    mensaje_para_modelo = f"{prompt}{contexto_sena}" if contexto_sena else prompt
+
+    with st.chat_message("assistant"):
+        with st.spinner("Procesando..."):
             try:
-                return _extraer_texto_pdf(ruta), ""
+                respuesta = st.session_state.chat_session.send_message(mensaje_para_modelo)
+                texto_respuesta = respuesta.text or "Listo, tarea ejecutada."
+                st.session_state.ultimo_borrador = _extraer_hechos_para_docx(texto_respuesta)
             except Exception as e:
-                return "", f"Error al leer el PDF '{ruta}': {e}"
+                texto_respuesta = f"Ocurrió un error al procesar la solicitud: {e}"
 
-    if os.path.isdir("docs"):
-        for nombre in sorted(os.listdir("docs")):
-            ruta = os.path.join("docs", nombre)
-            if nombre.lower().endswith(".pdf"):
-                try:
-                    return _extraer_texto_pdf(ruta), ""
-                except Exception as e:
-                    return "", f"Error al leer el PDF '{ruta}': {e}"
-            if nombre.lower().endswith((".txt", ".md")):
-                try:
-                    with open(ruta, "r", encoding="utf-8", errors="ignore") as f:
-                        return f.read(), ""
-                except Exception as e:
-                    return "", f"Error al leer '{ruta}': {e}"
+            st.markdown(texto_respuesta)
+            st.session_state.mensajes.append({"role": "assistant", "content": texto_respuesta})
 
-    return "", "No se encontró `docs/acuerdo_sena_0009_2024.pdf` en el repositorio."
-
-
-def consultar_reglamento_aprendiz(situacion: str, max_fragmentos: int = 6) -> str:
-    """
-    Busca en el Acuerdo 0009 de 2024 (Reglamento del Aprendiz SENA) los fragmentos
-    más relevantes junto con su página para ubicarlos fácilmente.
-    """
-    texto, error = _cargar_texto_reglamento()
-    if error:
-        return error
-    if not texto.strip():
-        return (
-            "El archivo del reglamento se encontró, pero no contiene texto extraíble "
-            "(puede ser un PDF escaneado sin capa de texto)."
+if reporte_data and aprendiz_elegido:
+    st.markdown("---")
+    st.subheader("📥 Generar archivo Word (.docx) del llamado")
+    evidencia_default = _limpiar_markdown(
+        st.session_state.get(
+            "ultimo_borrador",
+            "Informe del instructor y registro de observación directa sobre novedad académica/convivencial en el ambiente de formación.",
         )
+    )
+    evidencia_docx = st.text_area(
+        "Descripción de los hechos y ubicación en el reglamento para el .docx",
+        value=evidencia_default,
+        height=150,
+    )
 
-    bloques_crudos = [b.strip() for b in re.split(r"\n\s*\n+", texto) if len(b.strip()) > 25]
-    bloques = []
-    pagina_actual = "Página no identificada"
-
-    for bloque in bloques_crudos:
-        match_pag = re.search(r"===\s*Página\s+(\d+)\s*===", bloque)
-        if match_pag:
-            pagina_actual = f"Página {match_pag.group(1)}"
-            bloque_limpio = re.sub(r"===\s*Página\s+\d+\s*===\s*", "", bloque).strip()
-            if len(bloque_limpio) > 25:
-                bloques.append(f"[{pagina_actual}] {bloque_limpio}")
+    if st.button("🚀 Generar archivo .docx"):
+        if not nombre_instructor.strip():
+            st.warning("Escribe el nombre del instructor en la barra lateral.")
         else:
-            bloques.append(f"[{pagina_actual}] {bloque}")
-
-    stopwords = {
-        "para", "como", "tiene", "tenia", "tenía", "aprendiz", "estaba",
-        "donde", "mucho", "mucha", "sobre", "desde", "hasta", "entre", "este", "esta",
-    }
-    palabras_clave = [
-        p.lower()
-        for p in re.findall(r"[a-záéíóúñ]{4,}", situacion.lower())
-        if p.lower() not in stopwords
-    ]
-
-    expansiones = {
-        "parlante": ["sonido", "ruido", "volumen", "dispositivo", "equipo", "convivencia", "respeto", "ambiente"],
-        "musica": ["música", "sonido", "ruido", "volumen", "ambiente", "convivencia"],
-        "volumen": ["ruido", "sonido", "alterar", "convivencia", "respeto", "ambiente"],
-        "taller": ["ambiente", "formacion", "formación", "instalaciones", "seguridad", "equipos"],
-        "inasistencia": ["inasistencias", "asistencia", "faltas", "justificacion", "justificación", "falla"],
-        "llamado": ["atencion", "atención", "falta", "medida", "formativa", "disciplinaria", "comite", "comité"],
-    }
-
-    terminos_busqueda = set(palabras_clave)
-    for palabra in list(palabras_clave):
-        if palabra in expansions:
-            terminos_busqueda.update(expansiones[palabra])
-
-    puntuados = []
-    for bloque in bloques:
-        b_lower = bloque.lower()
-        score = sum(1 for term in terminos_busqueda if term in b_lower)
-        if score > 0:
-            puntuados.append((score, bloque))
-
-    puntuados.sort(key=lambda item: item[0], reverse=True)
-    mejores = [bloque for _, bloque in puntuados[:max_fragmentos]]
-
-    if not mejores:
-        return (
-            f"No se encontraron fragmentos coincidentes en el PDF para '{situacion}'. "
-            "Intenta describir la conducta mencionando deberes, prohibiciones, convivencia, "
-            "ambiente de formación, inasistencias o faltas."
-        )
-
-    return "\n\n---\n\n".join(mejores)
+            datos_ap = next(a for a in reporte_data["aprendices"] if a["nombre"] == aprendiz_elegido)
+            docx_bytes, estado_msg = generar_docx_llamado(
+                tipo_llamado=tipo_llamado,
+                nombre_instructor=nombre_instructor.strip(),
+                area_formacion=area_formacion.strip(),
+                nombre_aprendiz=aprendiz_elegido,
+                tipo_doc=datos_ap["tipo_doc"],
+                cedula=datos_ap["cedula"],
+                ficha=reporte_data["ficha"],
+                programa=reporte_data["programa"],
+                descripcion_hechos=_limpiar_markdown(evidencia_docx),
+                fecha_primer_llamado=fecha_primer_llamado,
+            )
+            if docx_bytes:
+                st.success(estado_msg)
+                st.download_button(
+                    label="⬇️ Descargar Llamado de Atención (.docx)",
+                    data=docx_bytes,
+                    file_name=f"Llamado_Atencion_{aprendiz_elegido.replace(' ', '_')}.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            else:
+                st.error(estado_msg)
