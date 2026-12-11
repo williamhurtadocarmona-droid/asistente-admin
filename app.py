@@ -2,14 +2,53 @@ import streamlit as st
 from google import genai
 from google.genai import types
 from tools.acciones_admin import preparar_llamado_atencion, consultar_resumen_modulos
+from tools.llamados_sena import cargar_reporte_sofia, generar_docx_llamado
 
 st.set_page_config(page_title="Asistente Administrativo", page_icon="🤖", layout="wide")
 st.title("🤖 Asistente Administrativo")
-st.caption("Pídeme preparar borradores, consultar módulos o resumir tareas de tus apps.")
+st.caption("Pídeme preparar borradores, generar llamados .docx desde Sofia Plus o consultar módulos.")
 
 if "GEMINI_API_KEY" not in st.secrets:
     st.error("Falta configurar `GEMINI_API_KEY` en `.streamlit/secrets.toml` o en Streamlit Secrets.")
     st.stop()
+
+# Barra lateral: datos para documentos SENA
+with st.sidebar:
+    st.header("📄 Datos para Llamados SENA")
+    nombre_instructor = st.text_input("Nombre del Instructor", placeholder="Ej: William Hurtado")
+    area_formacion = st.text_input("Área de Formación", value="Área Metalmecánica")
+    tipo_llamado = st.selectbox(
+        "Tipo de Llamado",
+        ["Primer Llamado de Atención Académico", "Segundo Llamado de Atención Académico/Disciplinario"],
+    )
+    fecha_primer_llamado = ""
+    if "Segundo" in tipo_llamado:
+        fecha_primer_llamado = st.text_input("Fecha 1er Llamado", value="DD/MM/AAAA")
+
+    excel_sofia = st.file_uploader("Reporte Excel Sofia Plus (.xlsx / .xls)", type=["xlsx", "xls"])
+
+    reporte_data = None
+    aprendiz_elegido = None
+    if excel_sofia is not None:
+        try:
+            reporte_data = cargar_reporte_sofia(excel_sofia.getvalue())
+            st.success(f"Ficha {reporte_data['ficha']} cargada")
+            nombres = [a["nombre"] for a in reporte_data["aprendices"]]
+            if nombres:
+                aprendiz_elegido = st.selectbox("Aprendiz", nombres)
+        except Exception as e:
+            st.error(f"Error al leer el Excel: {e}")
+
+# Contexto dinámico según lo cargado en la barra lateral
+contexto_sena = ""
+if reporte_data and aprendiz_elegido:
+    datos_ap = next((a for a in reporte_data["aprendices"] if a["nombre"] == aprendiz_elegido), {})
+    contexto_sena = (
+        f"\nContexto actual cargado: Instructor='{nombre_instructor or 'No indicado'}', "
+        f"Área='{area_formacion}', Tipo='{tipo_llamado}', "
+        f"Ficha='{reporte_data['ficha']}', Programa='{reporte_data['programa']}', "
+        f"Aprendiz='{aprendiz_elegido}' ({datos_ap.get('tipo_doc', 'C.C.')} {datos_ap.get('cedula', '')})."
+    )
 
 if "genai_client" not in st.session_state:
     st.session_state.genai_client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
@@ -34,7 +73,10 @@ if "mensajes" not in st.session_state:
     st.session_state.mensajes = [
         {
             "role": "assistant",
-            "content": "Hola. ¿Qué tarea quieres adelantar hoy? Por ejemplo: *'Prepara un borrador de llamado de atención para Ana Gómez de la ficha 3380734 por 3 inasistencias injustificadas'*."
+            "content": (
+                "Hola. Sube el Excel de Sofia Plus en la barra lateral si quieres generar el `.docx` "
+                "de un aprendiz, o pídeme preparar un borrador por aquí."
+            ),
         }
     ]
 
@@ -47,13 +89,54 @@ if prompt := st.chat_input("Escribe una orden o consulta..."):
     with st.chat_message("user"):
         st.markdown(prompt)
 
+    mensaje_para_modelo = f"{prompt}{contexto_sena}" if contexto_sena else prompt
+
     with st.chat_message("assistant"):
         with st.spinner("Procesando..."):
             try:
-                respuesta = st.session_state.chat_session.send_message(prompt)
+                respuesta = st.session_state.chat_session.send_message(mensaje_para_modelo)
                 texto_respuesta = respuesta.text or "Listo, tarea ejecutada."
+                st.session_state.ultimo_borrador = texto_respuesta
             except Exception as e:
                 texto_respuesta = f"Ocurrió un error al procesar la solicitud: {e}"
 
             st.markdown(texto_respuesta)
             st.session_state.mensajes.append({"role": "assistant", "content": texto_respuesta})
+
+# Generación directa del .docx cuando hay Excel y aprendiz seleccionados
+if reporte_data and aprendiz_elegido:
+    st.markdown("---")
+    st.subheader("📥 Generar archivo Word (.docx) del llamado")
+    evidencia_default = st.session_state.get(
+        "ultimo_borrador",
+        "Informe del instructor y registro de observación directa sobre novedad académica/convivencial en el ambiente de formación.",
+    )
+    evidencia_docx = st.text_area("Descripción de los hechos para el .docx", value=evidencia_default, height=110)
+
+    if st.button("🚀 Generar archivo .docx"):
+        if not nombre_instructor.strip():
+            st.warning("Escribe el nombre del instructor en la barra lateral.")
+        else:
+            datos_ap = next(a for a in reporte_data["aprendices"] if a["nombre"] == aprendiz_elegido)
+            docx_bytes, estado_msg = generar_docx_llamado(
+                tipo_llamado=tipo_llamado,
+                nombre_instructor=nombre_instructor.strip(),
+                area_formacion=area_formacion.strip(),
+                nombre_aprendiz=aprendiz_elegido,
+                tipo_doc=datos_ap["tipo_doc"],
+                cedula=datos_ap["cedula"],
+                ficha=reporte_data["ficha"],
+                programa=reporte_data["programa"],
+                descripcion_hechos=evidencia_docx,
+                fecha_primer_llamado=fecha_primer_llamado,
+            )
+            if docx_bytes:
+                st.success(estado_msg)
+                st.download_button(
+                    label="⬇️ Descargar Llamado de Atención (.docx)",
+                    data=docx_bytes,
+                    file_name=f"Llamado_Atencion_{aprendiz_elegido.replace(' ', '_')}.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            else:
+                st.error(estado_msg)
