@@ -11,19 +11,26 @@ if "GEMINI_API_KEY" not in st.secrets:
     st.error("Falta configurar `GEMINI_API_KEY` en `.streamlit/secrets.toml` o en Streamlit Secrets.")
     st.stop()
 
-client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+# Guardar el cliente y el chat juntos en session_state para que no se cierre la conexión
+if "genai_client" not in st.session_state:
+    st.session_state.genai_client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
-config = types.GenerateContentConfig(
-    system_instruction=(
-        "Eres un asistente administrativo para un instructor. "
-        "Ayuda a redactar borradores (como llamados de atención o reportes) y a consultar el estado "
-        "de los módulos administrativos usando las herramientas disponibles. "
-        "Responde en español, de forma clara y concisa, y nunca des por aprobados trámites oficiales "
-        "sin revisión humana."
-    ),
-    tools=[preparar_llamado_atencion, consultar_resumen_modulos],
-    temperature=0.3,
-)
+if "chat_session" not in st.session_state:
+    config = types.GenerateContentConfig(
+        system_instruction=(
+            "Eres un asistente administrativo para un instructor. "
+            "Ayuda a redactar borradores (como llamados de atención o reportes) y a consultar el estado "
+            "de los módulos administrativos usando las herramientas disponibles. "
+            "Responde en español, de forma clara y concisa, y nunca des por aprobados trámites oficiales "
+            "sin revisión humana."
+        ),
+        tools=[preparar_llamado_atencion, consultar_resumen_modulos],
+        temperature=0.3,
+    )
+    st.session_state.chat_session = st.session_state.genai_client.chats.create(
+        model="gemini-2.5-flash",
+        config=config,
+    )
 
 if "mensajes" not in st.session_state:
     st.session_state.mensajes = [
@@ -32,12 +39,6 @@ if "mensajes" not in st.session_state:
             "content": "Hola. ¿Qué tarea quieres adelantar hoy? Por ejemplo: *'Prepara un borrador de llamado de atención para Ana Gómez de la ficha 3380734 por 3 inasistencias injustificadas'*."
         }
     ]
-
-if "chat_session" not in st.session_state:
-    st.session_state.chat_session = client.chats.create(
-        model="gemini-2.5-flash",
-        config=config,
-    )
 
 for msg in st.session_state.mensajes:
     with st.chat_message(msg["role"]):
