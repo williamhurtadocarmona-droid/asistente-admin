@@ -5,78 +5,86 @@ from pypdf import PdfReader
 _CACHE_REGLAMENTO: dict[str, str] = {}
 
 
-def _extraer_texto_pdf(ruta_pdf: str) -> str:
-    """Extrae y cachea el texto de un archivo PDF conservando el número de página."""
+def _extraer_texto_pdf(ruta_pdf: str) -> tuple[str, str]:
+    """Extrae y cachea el texto de un PDF. Devuelve (texto, error)."""
     if ruta_pdf in _CACHE_REGLAMENTO:
-        return _CACHE_REGLAMENTO[ruta_pdf]
+        return _CACHE_REGLAMENTO[ruta_pdf], ""
 
-    reader = PdfReader(ruta_pdf)
-    partes = []
-    for idx, pagina in enumerate(reader.pages, start=1):
-        try:
+    try:
+        reader = PdfReader(ruta_pdf)
+        partes = []
+        for idx, pagina in enumerate(reader.pages, start=1):
             texto_pag = pagina.extract_text() or ""
-        except Exception:
-            texto_pag = ""
-        if texto_pag.strip():
-            partes.append(f"=== Página {idx} ===\n{texto_pag}")
+            if texto_pag.strip():
+                partes.append(f"=== Página {idx} ===\n{texto_pag}")
+        texto_completo = "\n\n".join(partes)
+        _CACHE_REGLAMENTO[ruta_pdf] = texto_completo
+        return texto_completo, ""
+    except Exception as e_pypdf:
+        # Intento alternativo con pdfplumber si está instalado
+        try:
+            import pdfplumber
 
-    texto_completo = "\n\n".join(partes)
-    _CACHE_REGLAMENTO[ruta_pdf] = texto_completo
-    return texto_completo
+            partes = []
+            with pdfplumber.open(ruta_pdf) as pdf:
+                for idx, pag in enumerate(pdf.pages, start=1):
+                    texto_pag = pag.extract_text() or ""
+                    if texto_pag.strip():
+                        partes.append(f"=== Página {idx} ===\n{texto_pag}")
+            texto_completo = "\n\n".join(partes)
+            _CACHE_REGLAMENTO[ruta_pdf] = texto_completo
+            return texto_completo, ""
+        except Exception:
+            return "", f"Fallo al abrir/leer '{ruta_pdf}' con pypdf: {e_pypdf}"
 
 
 def _cargar_texto_reglamento() -> tuple[str, str, str]:
     """
-    Busca y carga el texto del reglamento desde docs/ o la raíz.
-    Devuelve (texto, fuente_usada, error).
+    Busca y carga el reglamento desde docs/ o la raíz.
+    Prioriza .txt/.md si existen, luego .pdf. Devuelve (texto, fuente, error).
     """
-    candidatos = [
-        os.path.join("docs", "acuerdo_sena_0009_2024.pdf"),
-        os.path.join("docs", "reglamento_aprendiz.pdf"),
+    prioritarios = [
         os.path.join("docs", "reglamento_aprendiz.txt"),
         os.path.join("docs", "reglamento_aprendiz.md"),
+        os.path.join("docs", "acuerdo_0009_2024.txt"),
+        os.path.join("docs", "acuerdo_sena_0009_2024.pdf"),
+        os.path.join("docs", "reglamento_aprendiz.pdf"),
         "acuerdo_sena_0009_2024.pdf",
-        "reglamento_aprendiz.pdf",
     ]
-    for ruta in candidatos:
-        if os.path.exists(ruta):
-            try:
-                if ruta.lower().endswith(".pdf"):
-                    return _extraer_texto_pdf(ruta), ruta, ""
-                with open(ruta, "r", encoding="utf-8", errors="ignore") as f:
-                    return f.read(), ruta, ""
-            except Exception as e:
-                return "", ruta, f"Error al leer '{ruta}': {e}"
 
-    carpetas_a_revisar = ["docs", "."]
-    for carpeta in carpetas_a_revisar:
+    for ruta in prioritarios:
+        if os.path.exists(ruta):
+            if ruta.lower().endswith((".txt", ".md")):
+                try:
+                    with open(ruta, "r", encoding="utf-8", errors="ignore") as f:
+                        return f.read(), ruta, ""
+                except Exception as e:
+                    return "", ruta, f"Error leyendo '{ruta}': {e}"
+            if ruta.lower().endswith(".pdf"):
+                texto, err = _extraer_texto_pdf(ruta)
+                return texto, ruta, err
+
+    for carpeta in ("docs", "."):
         if os.path.isdir(carpeta):
             for nombre in sorted(os.listdir(carpeta)):
                 ruta = os.path.join(carpeta, nombre)
                 if not os.path.isfile(ruta):
                     continue
                 baja = nombre.lower()
-                if "acuerdo" in baja or "reglamento" in baja or "0009" in baja or baja.endswith((".pdf", ".txt", ".md")):
-                    if baja.endswith(".pdf"):
-                        try:
-                            return _extraer_texto_pdf(ruta), ruta, ""
-                        except Exception as e:
-                            return "", ruta, f"Error al leer '{ruta}': {e}"
-                    if baja.endswith((".txt", ".md")):
-                        try:
-                            with open(ruta, "r", encoding="utf-8", errors="ignore") as f:
-                                return f.read(), ruta, ""
-                        except Exception as e:
-                            return "", ruta, f"Error al leer '{ruta}': {e}"
+                if baja.endswith((".txt", ".md")) and ("acuerdo" in baja or "reglamento" in baja or "0009" in baja):
+                    try:
+                        with open(ruta, "r", encoding="utf-8", errors="ignore") as f:
+                            return f.read(), ruta, ""
+                    except Exception as e:
+                        return "", ruta, f"Error leyendo '{ruta}': {e}"
+                if baja.endswith(".pdf") and ("acuerdo" in baja or "reglamento" in baja or "0009" in baja):
+                    texto, err = _extraer_texto_pdf(ruta)
+                    return texto, ruta, err
 
-    return "", "", "No se encontró el archivo del Acuerdo 0009 de 2024 en `docs/` ni en la raíz."
+    return "", "", "No se encontró ningún archivo del reglamento (.pdf, .txt o .md) en `docs/` ni en la raíz."
 
 
-def _construir_ventanas_texto(texto: str, tamano_ventana: int = 6) -> list[str]:
-    """
-    Divide el texto en líneas limpias y arma ventanas deslizantes etiquetadas
-    con la página correspondiente para no perder títulos de capítulo/artículo.
-    """
+def _construir_ventanas_texto(texto: str, tamano_ventana: int = 7) -> list[str]:
     lineas_crudas = [ln.strip() for ln in texto.splitlines() if ln.strip()]
     items = []
     pagina_actual = "Página no identificada"
@@ -97,7 +105,10 @@ def _construir_ventanas_texto(texto: str, tamano_ventana: int = 6) -> list[str]:
         trozo = items[i : i + tamano_ventana]
         if not trozo:
             continue
-        paginas = sorted({p for p, _ in trozo if p != "Página no identificada"}, key=lambda x: int(re.search(r"\d+", x).group()))
+        paginas = sorted(
+            {p for p, _ in trozo if p != "Página no identificada"},
+            key=lambda x: int(re.search(r"\d+", x).group()),
+        )
         encabezado_pag = ", ".join(paginas) if paginas else "Página no identificada"
         cuerpo = " ".join(txt for _, txt in trozo)
         ventanas.append(f"[{encabezado_pag}] {cuerpo}")
@@ -106,17 +117,14 @@ def _construir_ventanas_texto(texto: str, tamano_ventana: int = 6) -> list[str]:
 
 
 def consultar_reglamento_aprendiz(situacion: str, max_fragmentos: int = 6) -> str:
-    """
-    Busca en el Acuerdo 0009 de 2024 los fragmentos más relevantes junto con su página
-    para identificar dónde consultar deberes, prohibiciones, convivencia o faltas.
-    """
+    """Busca en el Acuerdo 0009 de 2024 los fragmentos más relevantes según la situación."""
     texto, fuente, error = _cargar_texto_reglamento()
     if error:
-        return error
+        return f"Detalle técnico: {error}"
     if not texto.strip():
         return (
-            f"El archivo '{fuente}' no contiene texto extraíble (es probable que sea un PDF escaneado "
-            "sin OCR/capa de texto). Convierte el PDF con OCR o súbelo en formato .txt/.md."
+            f"El archivo '{fuente}' se abrió, pero no devolvió texto (puede ser un PDF escaneado "
+            "sin texto seleccionable). Si es así, guarda su texto en `docs/reglamento_aprendiz.txt`."
         )
 
     ventanas = _construir_ventanas_texto(texto, tamano_ventana=7)
@@ -163,7 +171,7 @@ def consultar_reglamento_aprendiz(situacion: str, max_fragmentos: int = 6) -> st
     if not mejores:
         return (
             f"Archivo leído: '{fuente}' ({len(texto)} caracteres), pero no hubo coincidencias para '{situacion}'. "
-            "Prueba consultando con palabras como: deberes, prohibiciones, convivencia, faltas o asistencia."
+            "Prueba con palabras como: deberes, prohibiciones, convivencia, faltas o asistencia."
         )
 
     return f"Fuente consultada: {fuente}\n\n" + "\n\n---\n\n".join(mejores)
