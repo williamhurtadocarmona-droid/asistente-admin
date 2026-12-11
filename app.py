@@ -3,10 +3,11 @@ from google import genai
 from google.genai import types
 from tools.acciones_admin import preparar_llamado_atencion, consultar_resumen_modulos
 from tools.llamados_sena import cargar_reporte_sofia, generar_docx_llamado
+from tools.reglamento_sena import consultar_reglamento_aprendiz
 
 st.set_page_config(page_title="Asistente Administrativo", page_icon="🤖", layout="wide")
 st.title("🤖 Asistente Administrativo")
-st.caption("Pídeme preparar borradores, generar llamados .docx desde Sofia Plus o consultar módulos.")
+st.caption("Pídeme preparar borradores, consultar el Acuerdo 0009 de 2024 o generar llamados .docx desde Sofia Plus.")
 
 if "GEMINI_API_KEY" not in st.secrets:
     st.error("Falta configurar `GEMINI_API_KEY` en `.streamlit/secrets.toml` o en Streamlit Secrets.")
@@ -57,12 +58,18 @@ if "chat_session" not in st.session_state:
     config = types.GenerateContentConfig(
         system_instruction=(
             "Eres un asistente administrativo para un instructor. "
-            "Ayuda a redactar borradores (como llamados de atención o reportes) y a consultar el estado "
-            "de los módulos administrativos usando las herramientas disponibles. "
-            "Responde en español, de forma clara y concisa, y nunca des por aprobados trámites oficiales "
-            "sin revisión humana."
+            "Ayuda a redactar borradores (como llamados de atención o reportes), a consultar el estado "
+            "de los módulos administrativos y a orientar situaciones usando el Reglamento del Aprendiz "
+            "(Acuerdo 0009 de 2024) mediante sus herramientas. "
+            "Responde en español, de forma clara y concisa, cita únicamente lo que aparezca en el "
+            "reglamento consultado y aclara que es una orientación de apoyo sujeta a criterio del "
+            "instructor y al trámite oficial correspondiente."
         ),
-        tools=[preparar_llamado_atencion, consultar_resumen_modulos],
+        tools=[
+            preparar_llamado_atencion,
+            consultar_resumen_modulos,
+            consultar_reglamento_aprendiz,
+        ],
     )
     st.session_state.chat_session = st.session_state.genai_client.chats.create(
         model="gemini-3.5-flash-lite",
@@ -74,8 +81,8 @@ if "mensajes" not in st.session_state:
         {
             "role": "assistant",
             "content": (
-                "Hola. Sube el Excel de Sofia Plus en la barra lateral si quieres generar el `.docx` "
-                "de un aprendiz, o pídeme preparar un borrador por aquí."
+                "Hola. Cuéntame qué situación ocurrió con un aprendiz para revisar el reglamento y redactar "
+                "los hechos, o sube el Excel de Sofia Plus en la barra lateral para generar el `.docx`."
             ),
         }
     ]
