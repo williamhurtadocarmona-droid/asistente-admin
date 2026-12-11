@@ -25,83 +25,124 @@ def _extraer_texto_pdf(ruta_pdf: str) -> str:
     return texto_completo
 
 
-def _cargar_texto_reglamento() -> tuple[str, str]:
-    """Busca y carga el texto del reglamento desde docs/ o la raíz. Devuelve (texto, error)."""
-    candidatos_pdf = [
+def _cargar_texto_reglamento() -> tuple[str, str, str]:
+    """
+    Busca y carga el texto del reglamento desde docs/ o la raíz.
+    Devuelve (texto, fuente_usada, error).
+    """
+    candidatos = [
         os.path.join("docs", "acuerdo_sena_0009_2024.pdf"),
         os.path.join("docs", "reglamento_aprendiz.pdf"),
+        os.path.join("docs", "reglamento_aprendiz.txt"),
+        os.path.join("docs", "reglamento_aprendiz.md"),
         "acuerdo_sena_0009_2024.pdf",
+        "reglamento_aprendiz.pdf",
     ]
-    for ruta in candidatos_pdf:
+    for ruta in candidatos:
         if os.path.exists(ruta):
             try:
-                return _extraer_texto_pdf(ruta), ""
+                if ruta.lower().endswith(".pdf"):
+                    return _extraer_texto_pdf(ruta), ruta, ""
+                with open(ruta, "r", encoding="utf-8", errors="ignore") as f:
+                    return f.read(), ruta, ""
             except Exception as e:
-                return "", f"Error al leer el PDF '{ruta}': {e}"
+                return "", ruta, f"Error al leer '{ruta}': {e}"
 
-    if os.path.isdir("docs"):
-        for nombre in sorted(os.listdir("docs")):
-            ruta = os.path.join("docs", nombre)
-            if nombre.lower().endswith(".pdf"):
-                try:
-                    return _extraer_texto_pdf(ruta), ""
-                except Exception as e:
-                    return "", f"Error al leer el PDF '{ruta}': {e}"
-            if nombre.lower().endswith((".txt", ".md")):
-                try:
-                    with open(ruta, "r", encoding="utf-8", errors="ignore") as f:
-                        return f.read(), ""
-                except Exception as e:
-                    return "", f"Error al leer '{ruta}': {e}"
+    carpetas_a_revisar = ["docs", "."]
+    for carpeta in carpetas_a_revisar:
+        if os.path.isdir(carpeta):
+            for nombre in sorted(os.listdir(carpeta)):
+                ruta = os.path.join(carpeta, nombre)
+                if not os.path.isfile(ruta):
+                    continue
+                baja = nombre.lower()
+                if "acuerdo" in baja or "reglamento" in baja or "0009" in baja or baja.endswith((".pdf", ".txt", ".md")):
+                    if baja.endswith(".pdf"):
+                        try:
+                            return _extraer_texto_pdf(ruta), ruta, ""
+                        except Exception as e:
+                            return "", ruta, f"Error al leer '{ruta}': {e}"
+                    if baja.endswith((".txt", ".md")):
+                        try:
+                            with open(ruta, "r", encoding="utf-8", errors="ignore") as f:
+                                return f.read(), ruta, ""
+                        except Exception as e:
+                            return "", ruta, f"Error al leer '{ruta}': {e}"
 
-    return "", "No se encontró `docs/acuerdo_sena_0009_2024.pdf` en el repositorio."
+    return "", "", "No se encontró el archivo del Acuerdo 0009 de 2024 en `docs/` ni en la raíz."
+
+
+def _construir_ventanas_texto(texto: str, tamano_ventana: int = 6) -> list[str]:
+    """
+    Divide el texto en líneas limpias y arma ventanas deslizantes etiquetadas
+    con la página correspondiente para no perder títulos de capítulo/artículo.
+    """
+    lineas_crudas = [ln.strip() for ln in texto.splitlines() if ln.strip()]
+    items = []
+    pagina_actual = "Página no identificada"
+
+    for ln in lineas_crudas:
+        match_pag = re.match(r"^===\s*Página\s+(\d+)\s*===$", ln)
+        if match_pag:
+            pagina_actual = f"Página {match_pag.group(1)}"
+            continue
+        items.append((pagina_actual, ln))
+
+    if not items:
+        return []
+
+    ventanas = []
+    paso = max(1, tamano_ventana // 2)
+    for i in range(0, len(items), paso):
+        trozo = items[i : i + tamano_ventana]
+        if not trozo:
+            continue
+        paginas = sorted({p for p, _ in trozo if p != "Página no identificada"}, key=lambda x: int(re.search(r"\d+", x).group()))
+        encabezado_pag = ", ".join(paginas) if paginas else "Página no identificada"
+        cuerpo = " ".join(txt for _, txt in trozo)
+        ventanas.append(f"[{encabezado_pag}] {cuerpo}")
+
+    return ventanas
 
 
 def consultar_reglamento_aprendiz(situacion: str, max_fragmentos: int = 6) -> str:
     """
-    Busca en el Acuerdo 0009 de 2024 (Reglamento del Aprendiz SENA) los fragmentos
-    más relevantes junto con su página y contexto previo para ubicarlos fácilmente.
+    Busca en el Acuerdo 0009 de 2024 los fragmentos más relevantes junto con su página
+    para identificar dónde consultar deberes, prohibiciones, convivencia o faltas.
     """
-    texto, error = _cargar_texto_reglamento()
+    texto, fuente, error = _cargar_texto_reglamento()
     if error:
         return error
     if not texto.strip():
         return (
-            "El archivo del reglamento se encontró, pero no contiene texto extraíble "
-            "(puede ser un PDF escaneado sin capa de texto)."
+            f"El archivo '{fuente}' no contiene texto extraíble (es probable que sea un PDF escaneado "
+            "sin OCR/capa de texto). Convierte el PDF con OCR o súbelo en formato .txt/.md."
         )
 
-    bloques_crudos = [b.strip() for b in re.split(r"\n\s*\n+", texto) if len(b.strip()) > 20]
-    bloques = []
-    pagina_actual = "Página no identificada"
-
-    for bloque in bloques_crudos:
-        match_pag = re.search(r"===\s*Página\s+(\d+)\s*===", bloque)
-        if match_pag:
-            pagina_actual = f"Página {match_pag.group(1)}"
-            bloque_limpio = re.sub(r"===\s*Página\s+\d+\s*===\s*", "", bloque).strip()
-            if len(bloque_limpio) > 20:
-                bloques.append(f"[{pagina_actual}] {bloque_limpio}")
-        else:
-            bloques.append(f"[{pagina_actual}] {bloque}")
-
+    ventanas = _construir_ventanas_texto(texto, tamano_ventana=7)
     stopwords = {
-        "para", "como", "tiene", "tenia", "tenía", "aprendiz", "estaba",
+        "para", "como", "tiene", "tenia", "tenía", "aprendiz", "estaba", "estaban",
         "donde", "mucho", "mucha", "sobre", "desde", "hasta", "entre", "este", "esta",
+        "estos", "estas", "del", "las", "los", "una", "uno", "unos", "unas", "que",
+        "por", "con", "sin", "sus", "ese", "esa", "ellos", "ellas", "taller", "clase",
     }
     palabras_clave = [
         p.lower()
-        for p in re.findall(r"[a-záéíóúñ]{4,}", situacion.lower())
+        for p in re.findall(r"[a-záéíóúñ]{3,}", situacion.lower())
         if p.lower() not in stopwords
     ]
 
     expansiones = {
-        "parlante": ["sonido", "ruido", "volumen", "dispositivo", "equipo", "convivencia", "respeto", "ambiente", "prohibiciones", "deberes"],
-        "musica": ["música", "sonido", "ruido", "volumen", "ambiente", "convivencia", "respeto"],
+        "parlante": ["sonido", "ruido", "volumen", "dispositivo", "equipo", "convivencia", "respeto", "ambiente", "prohibiciones", "deberes", "alterar"],
+        "musica": ["música", "sonido", "ruido", "volumen", "ambiente", "convivencia", "respeto", "alterar"],
         "volumen": ["ruido", "sonido", "alterar", "convivencia", "respeto", "ambiente"],
-        "taller": ["ambiente", "formacion", "formación", "instalaciones", "seguridad", "equipos", "deberes"],
-        "inasistencia": ["inasistencias", "asistencia", "faltas", "justificacion", "justificación", "falla"],
-        "llamado": ["atencion", "atención", "falta", "medida", "formativa", "disciplinaria", "comite", "comité"],
+        "ruido": ["sonido", "volumen", "convivencia", "respeto", "ambiente", "alterar"],
+        "convivencia": ["respeto", "deberes", "prohibiciones", "disciplinaria", "falta", "ambiente", "comunidad"],
+        "respeto": ["convivencia", "deberes", "prohibiciones", "dignidad", "comunidad", "instructor"],
+        "ambiente": ["formación", "formacion", "instalaciones", "seguridad", "equipos", "deberes", "prohibiciones"],
+        "inasistencia": ["inasistencias", "asistencia", "faltas", "justificación", "justificacion", "falla"],
+        "falta": ["faltas", "disciplinaria", "académica", "academica", "leve", "grave", "gravísima", "gravisima", "medida", "sanción", "sancion"],
+        "llamado": ["atención", "atencion", "falta", "medida", "formativa", "disciplinaria", "comité", "comite"],
     }
 
     terminos_busqueda = set(palabras_clave)
@@ -110,32 +151,19 @@ def consultar_reglamento_aprendiz(situacion: str, max_fragmentos: int = 6) -> st
             terminos_busqueda.update(expansiones[palabra])
 
     puntuados = []
-    for idx, bloque in enumerate(bloques):
-        b_lower = bloque.lower()
-        score = sum(1 for term in terminos_busqueda if term in b_lower)
+    for ventana in ventanas:
+        v_lower = ventana.lower()
+        score = sum(1 for term in terminos_busqueda if term in v_lower)
         if score > 0:
-            puntuados.append((score, idx))
+            puntuados.append((score, ventana))
 
     puntuados.sort(key=lambda item: item[0], reverse=True)
-
-    seleccionados = []
-    indices_incluidos = set()
-    for _, idx in puntuados:
-        for vecino in (idx - 1, idx):
-            if 0 <= vecino < len(bloques) and vecino not in indices_incluidos:
-                indices_incluidos.add(vecino)
-                seleccionados.append((vecino, bloques[vecino]))
-        if len(seleccionados) >= max_fragmentos:
-            break
-
-    seleccionados.sort(key=lambda item: item[0])
-    mejores = [texto_bloque for _, texto_bloque in seleccionados]
+    mejores = [v for _, v in puntuados[:max_fragmentos]]
 
     if not mejores:
         return (
-            f"No se encontraron fragmentos coincidentes en el PDF para '{situacion}'. "
-            "Intenta describir la conducta mencionando deberes, prohibiciones, convivencia, "
-            "ambiente de formación, inasistencias o faltas."
+            f"Archivo leído: '{fuente}' ({len(texto)} caracteres), pero no hubo coincidencias para '{situacion}'. "
+            "Prueba consultando con palabras como: deberes, prohibiciones, convivencia, faltas o asistencia."
         )
 
-    return "\n\n---\n\n".join(mejores)
+    return f"Fuente consultada: {fuente}\n\n" + "\n\n---\n\n".join(mejores)
