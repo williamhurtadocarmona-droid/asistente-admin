@@ -22,6 +22,18 @@ def _limpiar_markdown(texto: str) -> str:
     return limpio
 
 
+def _extraer_hechos_para_docx(texto_respuesta: str) -> str:
+    """
+    Extrae el bloque marcado entre [HECHOS_DOCX] y [/HECHOS_DOCX] si existe;
+    si no, limpia el texto para evitar markdown.
+    """
+    if not texto_respuesta:
+        return ""
+    match = re.search(r"\[HECHOS_DOCX\]\s*(.*?)\s*\[/HECHOS_DOCX\]", texto_respuesta, flags=re.DOTALL)
+    bloque = match.group(1) if match else texto_respuesta
+    return _limpiar_markdown(bloque)
+
+
 if "GEMINI_API_KEY" not in st.secrets:
     st.error("Falta configurar `GEMINI_API_KEY` en `.streamlit/secrets.toml` o en Streamlit Secrets.")
     st.stop()
@@ -70,16 +82,17 @@ if "genai_client" not in st.session_state:
 if "chat_session" not in st.session_state:
     config = types.GenerateContentConfig(
         system_instruction=(
-            "Eres un asistente administrativo para un instructor. "
-            "Ayuda a redactar borradores (como llamados de atención o reportes), a consultar el estado "
-            "de los módulos administrativos y a orientar situaciones usando el Reglamento del Aprendiz "
+            "Eres un asistente administrativo para un instructor SENA. "
+            "Ayuda a redactar borradores de llamados de atención, consultar el estado de módulos "
+            "administrativos y orientar situaciones usando el Reglamento del Aprendiz "
             "(Acuerdo 0009 de 2024) mediante sus herramientas. "
             "Responde en español, de forma clara y concisa, cita únicamente lo que aparezca en el "
             "reglamento consultado y aclara que es una orientación de apoyo sujeta a criterio del "
             "instructor y al trámite oficial correspondiente. "
-            "Cuando redactes la descripción de los hechos para un llamado de atención, escríbela en "
-            "texto plano (un párrafo formal, objetivo y claro), sin usar **, ##, comillas decorativas "
-            "ni viñetas."
+            "Cuando redactes los hechos para un llamado de atención, incluye al final un bloque "
+            "exacto delimitado por [HECHOS_DOCX] y [/HECHOS_DOCX] que contenga ÚNICAMENTE la "
+            "descripción objetiva de los hechos y el sustento normativo del Acuerdo 0009 de 2024 "
+            "que se vería comprometido, en texto plano (sin **, sin ##, sin viñetas y sin saludos)."
         ),
         tools=[
             preparar_llamado_atencion,
@@ -97,8 +110,9 @@ if "mensajes" not in st.session_state:
         {
             "role": "assistant",
             "content": (
-                "Hola. Cuéntame qué situación ocurrió con un aprendiz para revisar el reglamento y redactar "
-                "los hechos, o sube el Excel de Sofia Plus en la barra lateral para generar el `.docx`."
+                "Hola. Cuéntame qué situación ocurrió con un aprendiz para revisar el Acuerdo 0009 de 2024 "
+                "y preparar los hechos con sustento reglamentario, o sube el Excel de Sofia Plus en la barra "
+                "lateral para generar el `.docx`."
             ),
         }
     ]
@@ -119,7 +133,7 @@ if prompt := st.chat_input("Escribe una orden o consulta..."):
             try:
                 respuesta = st.session_state.chat_session.send_message(mensaje_para_modelo)
                 texto_respuesta = respuesta.text or "Listo, tarea ejecutada."
-                st.session_state.ultimo_borrador = _limpiar_markdown(texto_respuesta)
+                st.session_state.ultimo_borrador = _extraer_hechos_para_docx(texto_respuesta)
             except Exception as e:
                 texto_respuesta = f"Ocurrió un error al procesar la solicitud: {e}"
 
@@ -136,7 +150,11 @@ if reporte_data and aprendiz_elegido:
             "Informe del instructor y registro de observación directa sobre novedad académica/convivencial en el ambiente de formación.",
         )
     )
-    evidencia_docx = st.text_area("Descripción de los hechos para el .docx", value=evidencia_default, height=110)
+    evidencia_docx = st.text_area(
+        "Descripción de los hechos y sustento reglamentario para el .docx",
+        value=evidencia_default,
+        height=130,
+    )
 
     if st.button("🚀 Generar archivo .docx"):
         if not nombre_instructor.strip():
