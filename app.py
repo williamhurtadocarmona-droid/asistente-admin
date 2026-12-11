@@ -1,3 +1,4 @@
+import re
 import streamlit as st
 from google import genai
 from google.genai import types
@@ -8,6 +9,18 @@ from tools.reglamento_sena import consultar_reglamento_aprendiz
 st.set_page_config(page_title="Asistente Administrativo", page_icon="🤖", layout="wide")
 st.title("🤖 Asistente Administrativo")
 st.caption("Pídeme preparar borradores, consultar el Acuerdo 0009 de 2024 o generar llamados .docx desde Sofia Plus.")
+
+
+def _limpiar_markdown(texto: str) -> str:
+    """Elimina marcas básicas de Markdown para dejar texto plano limpio."""
+    if not texto:
+        return ""
+    limpio = re.sub(r"^\s{0,3}#{1,6}\s*", "", texto, flags=re.MULTILINE)
+    limpio = limpio.replace("**", "").replace("__", "").replace("`", "")
+    limpio = re.sub(r"^\s*[-*•]\s+", "", limpio, flags=re.MULTILINE)
+    limpio = re.sub(r"\n{3,}", "\n\n", limpio).strip()
+    return limpio
+
 
 if "GEMINI_API_KEY" not in st.secrets:
     st.error("Falta configurar `GEMINI_API_KEY` en `.streamlit/secrets.toml` o en Streamlit Secrets.")
@@ -63,7 +76,10 @@ if "chat_session" not in st.session_state:
             "(Acuerdo 0009 de 2024) mediante sus herramientas. "
             "Responde en español, de forma clara y concisa, cita únicamente lo que aparezca en el "
             "reglamento consultado y aclara que es una orientación de apoyo sujeta a criterio del "
-            "instructor y al trámite oficial correspondiente."
+            "instructor y al trámite oficial correspondiente. "
+            "Cuando redactes la descripción de los hechos para un llamado de atención, escríbela en "
+            "texto plano (un párrafo formal, objetivo y claro), sin usar **, ##, comillas decorativas "
+            "ni viñetas."
         ),
         tools=[
             preparar_llamado_atencion,
@@ -103,7 +119,7 @@ if prompt := st.chat_input("Escribe una orden o consulta..."):
             try:
                 respuesta = st.session_state.chat_session.send_message(mensaje_para_modelo)
                 texto_respuesta = respuesta.text or "Listo, tarea ejecutada."
-                st.session_state.ultimo_borrador = texto_respuesta
+                st.session_state.ultimo_borrador = _limpiar_markdown(texto_respuesta)
             except Exception as e:
                 texto_respuesta = f"Ocurrió un error al procesar la solicitud: {e}"
 
@@ -114,9 +130,11 @@ if prompt := st.chat_input("Escribe una orden o consulta..."):
 if reporte_data and aprendiz_elegido:
     st.markdown("---")
     st.subheader("📥 Generar archivo Word (.docx) del llamado")
-    evidencia_default = st.session_state.get(
-        "ultimo_borrador",
-        "Informe del instructor y registro de observación directa sobre novedad académica/convivencial en el ambiente de formación.",
+    evidencia_default = _limpiar_markdown(
+        st.session_state.get(
+            "ultimo_borrador",
+            "Informe del instructor y registro de observación directa sobre novedad académica/convivencial en el ambiente de formación.",
+        )
     )
     evidencia_docx = st.text_area("Descripción de los hechos para el .docx", value=evidencia_default, height=110)
 
@@ -134,7 +152,7 @@ if reporte_data and aprendiz_elegido:
                 cedula=datos_ap["cedula"],
                 ficha=reporte_data["ficha"],
                 programa=reporte_data["programa"],
-                descripcion_hechos=evidencia_docx,
+                descripcion_hechos=_limpiar_markdown(evidencia_docx),
                 fecha_primer_llamado=fecha_primer_llamado,
             )
             if docx_bytes:
