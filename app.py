@@ -11,7 +11,6 @@ if "GEMINI_API_KEY" not in st.secrets:
     st.error("Falta configurar `GEMINI_API_KEY` en `.streamlit/secrets.toml` o en Streamlit Secrets.")
     st.stop()
 
-# Guardar el cliente y el chat juntos en session_state para que no se cierre la conexión
 if "genai_client" not in st.session_state:
     st.session_state.genai_client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
@@ -25,10 +24,9 @@ if "chat_session" not in st.session_state:
             "sin revisión humana."
         ),
         tools=[preparar_llamado_atencion, consultar_resumen_modulos],
-        temperature=0.3,
     )
     st.session_state.chat_session = st.session_state.genai_client.chats.create(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         config=config,
     )
 
