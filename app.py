@@ -90,9 +90,11 @@ if "chat_session" not in st.session_state:
             "reglamento consultado y aclara que es una orientación de apoyo sujeta a criterio del "
             "instructor y al trámite oficial correspondiente. "
             "Cuando redactes los hechos para un llamado de atención, incluye al final un bloque "
-            "exacto delimitado por [HECHOS_DOCX] y [/HECHOS_DOCX] que contenga ÚNICAMENTE la "
-            "descripción objetiva de los hechos y el sustento normativo del Acuerdo 0009 de 2024 "
-            "que se vería comprometido, en texto plano (sin **, sin ##, sin viñetas y sin saludos)."
+            "exacto delimitado por [HECHOS_DOCX] y [/HECHOS_DOCX] que contenga ÚNICAMENTE: "
+            "(1) la descripción objetiva de los hechos y (2) un énfasis claro en el capítulo, "
+            "artículo, deber o prohibición específica del Acuerdo 0009 de 2024 hallada en el "
+            "reglamento que se estaría comprometiendo, explicando brevemente por qué aplica. "
+            "Escribe este bloque en texto plano (sin **, sin ##, sin viñetas y sin saludos)."
         ),
         tools=[
             preparar_llamado_atencion,
@@ -111,8 +113,8 @@ if "mensajes" not in st.session_state:
             "role": "assistant",
             "content": (
                 "Hola. Cuéntame qué situación ocurrió con un aprendiz para revisar el Acuerdo 0009 de 2024 "
-                "y preparar los hechos con sustento reglamentario, o sube el Excel de Sofia Plus en la barra "
-                "lateral para generar el `.docx`."
+                "y preparar los hechos resaltando la parte del reglamento que aplica, o sube el Excel de "
+                "Sofia Plus en la barra lateral para generar el `.docx`."
             ),
         }
     ]
@@ -151,9 +153,9 @@ if reporte_data and aprendiz_elegido:
         )
     )
     evidencia_docx = st.text_area(
-        "Descripción de los hechos y sustento reglamentario para el .docx",
+        "Descripción de los hechos y parte del reglamento comprometida para el .docx",
         value=evidencia_default,
-        height=130,
+        height=150,
     )
 
     if st.button("🚀 Generar archivo .docx"):
