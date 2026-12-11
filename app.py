@@ -13,7 +13,10 @@ def _extraer_texto_pdf(ruta_pdf: str) -> str:
     reader = PdfReader(ruta_pdf)
     partes = []
     for idx, pagina in enumerate(reader.pages, start=1):
-        texto_pag = pagina.extract_text() or ""
+        try:
+            texto_pag = pagina.extract_text() or ""
+        except Exception:
+            texto_pag = ""
         if texto_pag.strip():
             partes.append(f"=== Página {idx} ===\n{texto_pag}")
 
@@ -22,8 +25,8 @@ def _extraer_texto_pdf(ruta_pdf: str) -> str:
     return texto_completo
 
 
-def _cargar_texto_reglamento() -> str:
-    """Busca y carga el texto del reglamento desde docs/ o la raíz."""
+def _cargar_texto_reglamento() -> tuple[str, str]:
+    """Busca y carga el texto del reglamento desde docs/ o la raíz. Devuelve (texto, error)."""
     candidatos_pdf = [
         os.path.join("docs", "acuerdo_sena_0009_2024.pdf"),
         os.path.join("docs", "reglamento_aprendiz.pdf"),
@@ -31,30 +34,41 @@ def _cargar_texto_reglamento() -> str:
     ]
     for ruta in candidatos_pdf:
         if os.path.exists(ruta):
-            return _extraer_texto_pdf(ruta)
+            try:
+                return _extraer_texto_pdf(ruta), ""
+            except Exception as e:
+                return "", f"Error al leer el PDF '{ruta}': {e}"
 
     if os.path.isdir("docs"):
         for nombre in sorted(os.listdir("docs")):
             ruta = os.path.join("docs", nombre)
             if nombre.lower().endswith(".pdf"):
-                return _extraer_texto_pdf(ruta)
+                try:
+                    return _extraer_texto_pdf(ruta), ""
+                except Exception as e:
+                    return "", f"Error al leer el PDF '{ruta}': {e}"
             if nombre.lower().endswith((".txt", ".md")):
-                with open(ruta, "r", encoding="utf-8", errors="ignore") as f:
-                    return f.read()
+                try:
+                    with open(ruta, "r", encoding="utf-8", errors="ignore") as f:
+                        return f.read(), ""
+                except Exception as e:
+                    return "", f"Error al leer '{ruta}': {e}"
 
-    return ""
+    return "", "No se encontró `docs/acuerdo_sena_0009_2024.pdf` en el repositorio."
 
 
 def consultar_reglamento_aprendiz(situacion: str, max_fragmentos: int = 6) -> str:
     """
     Busca en el Acuerdo 0009 de 2024 (Reglamento del Aprendiz SENA) los fragmentos
-    más relevantes junto con su página/sección para ubicarlos fácilmente.
+    más relevantes junto con su página para ubicarlos fácilmente.
     """
-    texto = _cargar_texto_reglamento()
+    texto, error = _cargar_texto_reglamento()
+    if error:
+        return error
     if not texto.strip():
         return (
-            "No se encontró `docs/acuerdo_sena_0009_2024.pdf` en el repositorio. "
-            "Súbelo a la carpeta `docs/` para poder consultar el reglamento."
+            "El archivo del reglamento se encontró, pero no contiene texto extraíble "
+            "(puede ser un PDF escaneado sin capa de texto)."
         )
 
     bloques_crudos = [b.strip() for b in re.split(r"\n\s*\n+", texto) if len(b.strip()) > 25]
