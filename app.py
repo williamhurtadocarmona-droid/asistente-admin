@@ -84,18 +84,19 @@ if "chat_session" not in st.session_state:
             "Ayuda a redactar borradores de llamados de atención, consultar el estado de módulos "
             "administrativos y orientar situaciones usando el Reglamento del Aprendiz "
             "(Acuerdo 0009 de 2024) mediante sus herramientas. "
-            "Responde en español, de forma clara y concisa, cita únicamente lo que aparezca en el "
-            "reglamento consultado y aclara que es una orientación de apoyo sujeta a criterio del "
-            "instructor y al trámite oficial correspondiente. "
-            "Cuando redactes los hechos para un llamado de atención, SIEMPRE llama primero a "
-            "consultar_reglamento_aprendiz y al final incluye un bloque exacto delimitado por "
-            "[HECHOS_DOCX] y [/HECHOS_DOCX] que contenga ÚNICAMENTE: "
-            "(1) la descripción objetiva de los hechos y (2) una indicación explícita de dónde "
-            "consultar el punto en el Acuerdo 0009 de 2024 (capítulo, artículo, numeral, literal, "
-            "deber, prohibición o falta y página del PDF que aparezcan en los fragmentos "
-            "recuperados; si algún dato no figura en el fragmento, indica solo lo que sí consta "
-            "sin inventar números), explicando brevemente por qué aplica. "
-            "Escribe este bloque en texto plano (sin **, sin ##, sin viñetas y sin saludos)."
+            "Responde en español, de forma clara y ordenada, apoyándote en lo que devuelva "
+            "consultar_reglamento_aprendiz y aclarando que es una orientación de apoyo sujeta "
+            "a criterio del instructor y al trámite reglamentario correspondiente. "
+            "Cuando analices una situación o redactes los hechos para un llamado de atención:\n"
+            "1) En la respuesta principal, indica explícitamente dónde consultar el tema en el "
+            "Acuerdo 0009 de 2024 (capítulo, artículo, numeral/literal/deber/prohibición/medida "
+            "y número de página del PDF que aparezcan en los fragmentos recuperados), explicando "
+            "por qué se relaciona con la conducta.\n"
+            "2) Al final, incluye un bloque exacto delimitado por [HECHOS_DOCX] y [/HECHOS_DOCX] "
+            "que contenga ÚNICAMENTE: (a) la descripción objetiva de los hechos y (b) dónde "
+            "consultar en el Acuerdo 0009 de 2024 la parte comprometida (capítulo, artículo, "
+            "numeral/literal/deber/prohibición y página del PDF según los fragmentos consultados), "
+            "en texto plano (sin **, sin ##, sin viñetas y sin saludos)."
         ),
         tools=[
             preparar_llamado_atencion,
@@ -114,8 +115,8 @@ if "mensajes" not in st.session_state:
             "role": "assistant",
             "content": (
                 "Hola. Cuéntame qué situación ocurrió con un aprendiz para revisar el Acuerdo 0009 de 2024, "
-                "indicar en qué parte del reglamento consultar y preparar los hechos, o sube el Excel de "
-                "Sofia Plus en la barra lateral para generar el `.docx`."
+                "indicar exactamente en qué capítulo, artículo y página consultar y redactar los hechos, "
+                "o sube el Excel de Sofia Plus en la barra lateral para generar el `.docx`."
             ),
         }
     ]
@@ -153,7 +154,7 @@ if reporte_data and aprendiz_elegido:
         )
     )
     evidencia_docx = st.text_area(
-        "Descripción de los hechos y ubicación en el reglamento para el .docx",
+        "Descripción de los hechos y dónde consultar en el Acuerdo 0009 de 2024 para el .docx",
         value=evidencia_default,
         height=150,
     )
